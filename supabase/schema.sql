@@ -1,5 +1,5 @@
 -- Dispensa: tabelle e regole di sicurezza.
--- Incolla tutto in Supabase > SQL Editor > New query > Run. Si può rieseguire senza perdere dati.
+-- Incolla tutto in Supabase > SQL Editor > New query > Run. Va eseguito una sola volta, poi esegui cucine-condivise.sql.
 -- I nomi iniziano con "dispensa_", quindi può stare anche in un progetto Supabase che usi già.
 
 -- 1) Tabelle

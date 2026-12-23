@@ -4,12 +4,12 @@
 
 const CFG = window.DISPENSA_CONFIG || {};
 const DEMO = !(CFG.supabaseUrl && CFG.supabaseAnonKey);
-const GIORNI_ROSSO = 10; // se lo cambi, cambia anche il "- 10" in supabase/schema.sql
+const GIORNI_ROSSO = 10; // se lo cambi, cambia anche il "- 10" in supabase/cucine-condivise.sql
 // Le chiavi sono quelle salvate nel database: se ne aggiungi una, aggiungila anche in supabase/schema.sql
 const TIPI = { mensola: 'Credenza', ripiano: 'Mensole', cassetti: 'Cassetti', colonna: 'Dispensa', frigo: 'Frigo', freezer: 'Freezer', cesto: 'Cesto', cantinetta: 'Cantinetta', scatola: 'Scatola' };
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), fin = $('#finestra'), avvisoEl = $('#avviso');
-const S = { utente: null, spazi: [], articoli: [], storico: [], aperto: null };
+const S = { utente: null, cucina: null, cucine: [], membri: [], spazi: [], articoli: [], storico: [], aperto: null };
 
 /* ---------- 1) Date e testi ---------- */
 const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -36,24 +36,31 @@ function statoScadenza(a) {
 /* ---------- 2) Dati ---------- */
 const sb = DEMO ? null : window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey);
 const ok = async q => { const { data, error } = await q; if (error) throw error; return data; };
-async function tutte(tabella, ordine) { // Supabase dà al massimo 1000 righe per volta
+async function tutte(tabella, ordine, cucina) { // Supabase dà al massimo 1000 righe per volta
   let righe = [];
   for (;;) {
-    const p = await ok(sb.from(tabella).select('*').order(ordine).range(righe.length, righe.length + 999));
+    let q = sb.from('dispensa_' + tabella).select('*').order(ordine);
+    if (cucina) q = q.eq('cucina_id', cucina);
+    const p = await ok(q.range(righe.length, righe.length + 999));
     righe = righe.concat(p);
     if (p.length < 1000) return righe;
   }
 }
 
 const online = {
-  apri: () => ok(sb.rpc('dispensa_apri')),
+  apri: () => ok(sb.rpc('dispensa_apri', { p_cucina: S.cucina.id })),
   async carica() {
-    const [spazi, articoli, storico] = await Promise.all([tutte('dispensa_spazi', 'id'), tutte('dispensa_articoli', 'id'), tutte('dispensa_storico', 'chiave')]);
+    const id = S.cucina.id;
+    const [spazi, articoli, storico] = await Promise.all([tutte('spazi', 'id', id), tutte('articoli', 'id', id), tutte('storico', 'chiave', id)]);
     return { spazi, articoli, storico };
   },
-  salva: (tab, r) => ok(sb.from('dispensa_' + tab).upsert({ ...r, user_id: S.utente.id }).select().single()),
+  // Se c'era già si aggiorna e basta: così non ricompare una cosa che un altro ha appena tolto
+  salva(tab, r) {
+    const q = sb.from('dispensa_' + tab), riga = { ...r, cucina_id: S.cucina.id };
+    return ok((S[tab].some(x => x.id === r.id) ? q.update(riga).eq('id', r.id) : q.insert(riga)).select().single());
+  },
   elimina: (tab, id) => ok(sb.from('dispensa_' + tab).delete().eq('id', id)),
-  dimentica: chiave => ok(sb.from('dispensa_storico').delete().eq('chiave', chiave).eq('user_id', S.utente.id))
+  dimentica: chiave => ok(sb.from('dispensa_storico').delete().eq('chiave', chiave).eq('cucina_id', S.cucina.id))
 };
 
 const demo = {
@@ -105,13 +112,54 @@ async function salvaArticolo(a) {
   if (s) { s.nome = nuovo.nome; s.volte++; } else S.storico.push({ chiave, nome: nuovo.nome, volte: 1 });
 }
 
+/* Le cucine: ognuno può stare in più di una; quella aperta la ricorda il browser */
+const ricordaCucina = id => { try { localStorage.setItem('dispensa-cucina', id); } catch { /* si riapre la prima */ } };
+async function caricaCucine() {
+  const [cucine, membri] = await Promise.all([tutte('cucine', 'creato'), tutte('membri', 'entrato')]);
+  let ultima = null;
+  try { ultima = localStorage.getItem('dispensa-cucina'); } catch { /* si apre la prima */ }
+  Object.assign(S, { cucine, membri, cucina: cucine.find(c => c.id === ultima) || cucine[0] || null });
+}
+async function creaCucina(nome) { ricordaCucina(await ok(sb.rpc('dispensa_crea', { p_nome: nome }))); }
+async function entraInCucina(codice) {
+  const id = await ok(sb.rpc('dispensa_entra', { p_codice: codice }));
+  if (!id) throw errore('Codice sbagliato. Controllalo con chi te l\'ha dato.');
+  ricordaCucina(id);
+}
+// Quello che hai scelto registrandoti: nome della cucina nuova oppure codice d'invito
+async function primaCucina() {
+  const { cucina, codice } = S.utente.user_metadata || {};
+  if (!cucina && !codice) return '';
+  let problema = '';
+  try { if (codice) await entraInCucina(codice); else await creaCucina(cucina); }
+  catch (e) { if (!e.semplice) throw e; problema = e.semplice; }
+  S.utente = (await ok(sb.auth.updateUser({ data: { cucina: null, codice: null } }))).user;
+  if (!problema) await caricaCucine();
+  return problema;
+}
+
 let ultimoCarico = 0;
-async function ricarica() {
-  const via = await dati.apri();
-  Object.assign(S, await dati.carica());
+async function ricarica(piano = false) {
+  if (!DEMO) {
+    const prima = S.cucina?.id;
+    await caricaCucine();
+    const problema = S.cucina ? '' : await primaCucina();
+    if (!S.cucina) return disegnaInizio(problema);
+    if (prima && prima !== S.cucina.id) S.aperto = null;
+  }
+  const via = await dati.apri(), nuovi = await dati.carica();
+  const uguale = piano && JSON.stringify(nuovi) === JSON.stringify({ spazi: S.spazi, articoli: S.articoli, storico: S.storico });
+  Object.assign(S, nuovi);
   ultimoCarico = Date.now();
-  disegna();
+  if (!uguale) disegna();
   if (via) avviso(via === 1 ? 'Eliminato 1 articolo scaduto da più di 10 giorni' : `Eliminati ${via} articoli scaduti da più di 10 giorni`);
+}
+async function cambiaCucina(id) {
+  ricordaCucina(id);
+  S.aperto = null;
+  try { history.replaceState(null, '', location.pathname + location.search); } catch { /* anteprima */ }
+  await ricarica();
+  scrollTo(0, 0);
 }
 
 /* I suggerimenti: prima i nomi che iniziano così, poi quelli con una parola che inizia così */
@@ -147,16 +195,19 @@ function spiega(e) {
   if (/at least|weak/i.test(m)) return 'La password è troppo debole. Usa almeno 8 caratteri.';
   if (/different from the old/i.test(m)) return 'Scegli una password diversa da quella vecchia.';
   if (/fetch|network|load failed/i.test(m)) return 'Non riesco a collegarmi. Controlla la connessione e riprova.';
-  if (/dispensa_|schema cache/i.test(m)) return 'Il database non è pronto. Esegui supabase/schema.sql in Supabase.';
+  if (/troppi codici/i.test(m)) return 'Troppi codici sbagliati. Riprova tra un\'ora.';
+  if (/solo chi gestisce|già in 10/i.test(m)) return m + '.';
+  if (e?.code === 'PGRST116' || e?.code === '23503') { setTimeout(() => ricarica().catch(() => {}), 0); return 'Qualcun altro l\'ha appena tolto.'; }
+  if (/dispensa_|schema cache/i.test(m)) return 'Il database non è pronto. Esegui i file della cartella supabase, come spiegato in LEGGIMI.md.';
   return 'Non ha funzionato: ' + m;
 }
-const prova = async f => { try { await f(); return true; } catch (e) { avviso(spiega(e)); return false; } };
+const prova = async f => { try { await f(); return true; } catch (e) { avviso(e.semplice || spiega(e)); return false; } };
 
 function disegna() {
   // Gli articoli troppo vecchi non si vedono mai, anche se il database li toglie alla prossima apertura
   S.articoli = S.articoli.filter(a => !daEliminare(a));
   const s = S.spazi.find(x => x.id === S.aperto);
-  if (S.aperto === 'tutto') disegnaTutto(); else if (s) disegnaSpazio(s); else { S.aperto = null; disegnaHome(); }
+  if (S.aperto === 'tutto') disegnaTutto(); else if (S.aperto === 'cucina' && !DEMO) disegnaCucina(); else if (s) disegnaSpazio(s); else { S.aperto = null; disegnaHome(); }
 }
 
 /* I disegni dei mobili: le forme sono in style.css */
@@ -174,7 +225,7 @@ function disegnaHome() {
   document.title = 'Dispensa';
   const spazi = [...S.spazi].sort((a, b) => a.posizione - b.posizione || a.nome.localeCompare(b.nome, 'it'));
   app.innerHTML = `
-    <div class="testa"><h1>Dispensa</h1><button class="btn" data-a="nuovo-spazio">Crea altra stanza</button></div>
+    <div class="testa"><h1>${DEMO ? 'Dispensa' : esc(S.cucina.nome)}</h1><span class="azioni">${DEMO ? '' : '<button class="btn chiaro" data-a="cucina">Condividi</button>'}<button class="btn" data-a="nuovo-spazio">Crea altra stanza</button></span></div>
     ${DEMO ? '<p class="demo">Modalità demo con qualche esempio: i dati restano solo in questo browser. Per avere gli account collega Supabase.</p>' : ''}
     ${linguetta()}
     <ul class="cucina">${spazi.map(s => {
@@ -184,7 +235,7 @@ function disegnaHome() {
         <span class="targa"><b>${esc(s.nome)}</b><span>${cose(dentro.length)}</span>${male ? `<span class="male">, ${male === 1 ? '1 scaduto' : male + ' scaduti'}</span>` : ''}</span>
       </button></li>`;
     }).join('') || '<li class="vuota">Non hai stanze. Creane una con il pulsante in alto.</li>'}</ul>
-    ${DEMO ? '' : `<p class="piede"><span>${esc(S.utente.email)}</span><button class="link" data-a="esci">Esci</button></p>`}`;
+    ${DEMO ? '' : `<p class="piede"><span>${esc(S.utente.email)}</span><button class="link" data-a="cucina">Le tue cucine</button><button class="link" data-a="esci">Esci</button></p>`}`;
 }
 
 // La striscia in home che porta alla libreria
@@ -238,6 +289,74 @@ function gruppi() {
     || `<div class="niente"><b>${S.articoli.length ? 'Nessun articolo trovato' : 'Non hai ancora niente'}</b><p>${S.articoli.length ? 'Prova con un altro nome.' : 'Apri una stanza e premi Aggiungi.'}</p></div>`;
 }
 
+/* La cucina: codice d'invito, chi c'è dentro, le altre cucine */
+function disegnaCucina() {
+  const c = S.cucina, io = S.utente.id, dentro = S.membri.filter(m => m.cucina_id === c.id);
+  const capo = dentro[0]?.user_id, gestisco = capo === io;
+  document.title = c.nome + ' | Dispensa';
+  app.innerHTML = `<div class="interno cucinetta">
+    <div class="sopra"><button class="link" data-a="home">Torna alla cucina</button>
+      <span class="azioni"><button class="link" data-a="nome-cucina">Rinomina</button><button class="link" data-a="lascia">Lascia</button></span></div>
+    <h1>${esc(c.nome)}</h1>
+    <section class="foglio"><h2>Codice d'invito</h2>
+      <p class="codice" aria-label="${c.codice.split('').join(' ')}">${esc(c.codice)}</p>
+      <p>Chi lo inserisce dal suo account vede e modifica tutto quello che c'è in questa cucina. Dallo solo a chi vuoi far entrare.</p>
+      <div class="azioni"><button class="btn" data-a="copia">Copia codice</button>${gestisco ? '<button class="btn chiaro" data-a="cambia-codice">Cambia codice</button>' : ''}</div></section>
+    <section class="foglio"><h2>Chi c'è</h2><ul class="gente">${dentro.map(m => `<li data-id="${m.user_id}"><span><b>${esc(m.email)}</b>${[m.user_id === io && 'tu', m.user_id === capo && 'gestisce la cucina'].filter(Boolean).map(x => `<small>${x}</small>`).join('')}</span>${gestisco && m.user_id !== io ? '<button class="link" data-a="togli">Togli</button>' : ''}</li>`).join('')}</ul></section>
+    <section class="foglio"><h2>Le tue cucine</h2><ul class="gente">${S.cucine.map(x => `<li data-id="${x.id}"><span><b>${esc(x.nome)}</b><small>${S.membri.filter(m => m.cucina_id === x.id).length === 1 ? '1 persona' : S.membri.filter(m => m.cucina_id === x.id).length + ' persone'}</small></span>${x.id === c.id ? '<small>Aperta ora</small>' : '<button class="btn chiaro" data-a="apri-cucina">Apri</button>'}</li>`).join('')}</ul>
+      <div class="azioni"><button class="btn" data-a="con-codice">Entra con un codice</button><button class="btn chiaro" data-a="nuova-cucina">Crea un'altra cucina</button></div></section>
+  </div>`;
+}
+
+const campoCodice = (id, extra = '') => `<div ${extra}><label for="${id}">Codice d'invito</label><input id="${id}" name="codice" class="maiuscolo" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false"><p class="nota">Sei lettere. Chi è già nella cucina vedrà la tua email.</p></div>`;
+const campoCucina = (id, valore = '') => `<div><label for="${id}">Nome della cucina</label><input id="${id}" name="cucina" maxlength="40" autocomplete="off" placeholder="Cucina di casa" value="${esc(valore)}"></div>`;
+const sceltaCucina = () => `<fieldset class="scelta"><legend>La cucina</legend><div class="tipi doppi"><label><input type="radio" name="modo" value="nuova" checked><span>Ne creo una</span></label><label><input type="radio" name="modo" value="codice"><span>Ho un codice</span></label></div></fieldset>
+  <div data-per="nuova">${campoCucina('c-nome')}</div><div data-per="codice" hidden>${campoCodice('c-cod')}</div>`;
+function attivaScelta(f) {
+  const mostra = () => { const modo = f.elements.modo.value; f.querySelectorAll('[data-per]').forEach(d => { d.hidden = d.dataset.per !== modo; $('input', d).required = !d.hidden; }); };
+  f.addEventListener('change', mostra);
+  mostra();
+}
+const pulisciCodice = t => { const c = t.toUpperCase().replace(/[^A-Z]/g, ''); if (c.length !== 6) throw errore('Il codice è di sei lettere.'); return c; };
+const pulisciNome = t => { const n = t.trim(); if (!n) throw errore('Scrivi un nome per la cucina.'); return n; };
+function leggiScelta(f) {
+  return f.elements.modo.value === 'codice' ? { codice: pulisciCodice(f.elements.codice.value) } : { cucina: pulisciNome(f.elements.cucina.value) };
+}
+
+// Hai un account ma nessuna cucina
+function disegnaInizio(problema = '') {
+  document.title = 'Dispensa';
+  Object.assign(S, { spazi: [], articoli: [], storico: [], aperto: null });
+  app.innerHTML = `<section class="accesso"><h1>Scegli la cucina</h1><p>Creane una nuova, oppure entra in quella di qualcun altro con il suo codice.</p>
+    <form>${sceltaCucina()}<p class="errore" role="alert" ${problema ? '' : 'hidden'}>${esc(problema)}</p><button class="btn" type="submit">Continua</button></form>
+    <p class="piede"><span>${esc(S.utente.email)}</span><button class="link" data-a="esci">Esci</button></p></section>`;
+  const f = $('form', app), err = $('.errore', f), b = $('.btn', f);
+  attivaScelta(f);
+  f.onsubmit = async e => {
+    e.preventDefault();
+    b.disabled = true; err.hidden = true;
+    try { const s = leggiScelta(f); if (s.codice) await entraInCucina(s.codice); else await creaCucina(s.cucina); await ricarica(); }
+    catch (x) { err.textContent = x.semplice || spiega(x); err.hidden = false; }
+    b.disabled = false;
+  };
+}
+
+const finestraCucina = {
+  codice: () => finestra('Entra con un codice', campoCodice('f-cod') + tasti('Entra'), async d => { await entraInCucina(pulisciCodice(d.get('codice'))); S.aperto = null; await ricarica(); avviso(`Sei entrato in ${S.cucina.nome}`); }),
+  nuova: () => finestra('Crea un\'altra cucina', campoCucina('f-cuc') + tasti('Crea'), async d => { await creaCucina(pulisciNome(d.get('cucina'))); S.aperto = null; await ricarica(); }),
+  nome: () => finestra('Rinomina la cucina', campoCucina('f-cuc', S.cucina.nome) + tasti('Salva'), async d => { const nome = pulisciNome(d.get('cucina')); await ok(sb.from('dispensa_cucine').update({ nome }).eq('id', S.cucina.id).select().single()); S.cucina.nome = nome; }),
+  cambia: () => finestra('Cambiare il codice?', `<p>Quello di adesso smette di funzionare. Chi è già dentro resta.</p>${tasti('Cambia codice')}`, async () => { S.cucina.codice = await ok(sb.rpc('dispensa_nuovo_codice', { p_cucina: S.cucina.id })); }),
+  togli: m => finestra('Togliere questa persona?', `<p>${esc(m.email)} non vedrà più la cucina. Cambia anche il codice, così non può rientrare.</p>${tasti('Togli', 'rosso')}`, async () => { await ok(sb.rpc('dispensa_esci', { p_cucina: S.cucina.id, p_utente: m.user_id })); await caricaCucine(); }),
+  lascia: () => {
+    const soli = S.membri.filter(m => m.cucina_id === S.cucina.id).length === 1;
+    finestra(`Lasciare ${S.cucina.nome}?`, `<p>${soli ? 'Ci sei solo tu: si elimina la cucina con tutto quello che c\'è dentro.' : 'Le altre persone continuano a usarla. Per rientrare ti servirà il codice.'}</p>${tasti(soli ? 'Elimina cucina' : 'Lascia', 'rosso')}`, async () => {
+      await ok(sb.rpc('dispensa_esci', { p_cucina: S.cucina.id, p_utente: S.utente.id }));
+      S.aperto = null;
+      await ricarica();
+    });
+  }
+};
+
 function vai(id, cronologia = true) {
   S.aperto = id;
   if (id === 'tutto') filtro = '';
@@ -245,7 +364,7 @@ function vai(id, cronologia = true) {
   disegna();
   scrollTo(0, 0);
 }
-addEventListener('popstate', () => { if (!DEMO && !S.utente) return; if (fin.open) fin.close(); vai(location.hash.slice(1) || null, false); });
+addEventListener('popstate', () => { if (!DEMO && !S.cucina) return; if (fin.open) fin.close(); vai(location.hash.slice(1) || null, false); });
 
 const inCorso = new Set();
 app.addEventListener('click', e => {
@@ -269,6 +388,15 @@ app.addEventListener('click', e => {
     },
     home: () => vai(null),
     tutto: () => vai('tutto'),
+    cucina: () => vai('cucina'),
+    copia: async () => { try { await navigator.clipboard.writeText(S.cucina.codice); avviso('Codice copiato'); } catch { avviso('Non riesco a copiarlo: scrivilo a mano.'); } },
+    'cambia-codice': () => finestraCucina.cambia(),
+    'nome-cucina': () => finestraCucina.nome(),
+    'con-codice': () => finestraCucina.codice(),
+    'nuova-cucina': () => finestraCucina.nuova(),
+    lascia: () => finestraCucina.lascia(),
+    togli: () => finestraCucina.togli(S.membri.find(m => m.cucina_id === S.cucina.id && m.user_id === id)),
+    'apri-cucina': () => prova(() => cambiaCucina(id)),
     'nuovo-spazio': () => finestraSpazio(),
     rinomina: () => finestraSpazio(spazio),
     'via-spazio': () => finestraElimina(spazio),
@@ -298,7 +426,7 @@ function finestra(titolo, html, invia) {
     const b = $('[type=submit]', f), err = $('.errore', f);
     if (b.disabled) return;
     b.disabled = true; err.hidden = true;
-    try { await invia(new FormData(f)); fin.close(); disegna(); }
+    try { await invia(new FormData(f)); fin.close(); if (DEMO || S.cucina) disegna(); }
     catch (x) { err.textContent = x.semplice || spiega(x); err.hidden = false; }
     b.disabled = false;
   };
@@ -400,7 +528,7 @@ function disegnaAccesso(modo = 'entra', messaggio = '') {
   document.title = 'Dispensa';
   const T = {
     entra: ['Dispensa', 'Cosa c\'è in mensole, frigo e freezer, e quando scade.', 'Accedi'],
-    crea: ['Crea il tuo account', 'La tua cucina la vedi solo tu.', 'Crea account'],
+    crea: ['Crea il tuo account', 'La cucina la vedi solo tu e chi fai entrare con il codice.', 'Crea account'],
     persa: ['Password dimenticata', 'Ti mandiamo un link per sceglierne una nuova.', 'Manda il link'],
     nuova: ['Scegli la nuova password', '', 'Salva password']
   }[modo];
@@ -408,11 +536,13 @@ function disegnaAccesso(modo = 'entra', messaggio = '') {
   app.innerHTML = `<section class="accesso"><h1>${T[0]}</h1>${T[1] ? `<p>${T[1]}</p>` : ''}<form>
     ${modo === 'nuova' ? '' : '<div><label for="l-e">Email</label><input id="l-e" name="email" type="email" required autocomplete="email"></div>'}
     ${modo === 'persa' ? '' : `<div><label for="l-p">Password</label><input id="l-p" name="password" type="password" required ${modo === 'entra' ? '' : 'minlength="8"'} autocomplete="${modo === 'entra' ? 'current' : 'new'}-password">${modo === 'entra' ? '' : '<p class="nota">Almeno 8 caratteri.</p>'}</div>`}
+    ${modo === 'crea' ? sceltaCucina() : ''}
     <p class="esito" role="alert" ${messaggio ? '' : 'hidden'}>${esc(messaggio)}</p>
     <button class="btn" type="submit">${T[2]}</button></form>
     <div class="piede">${altro.map(([m, t]) => `<button class="link" data-m="${m}">${t}</button>`).join('')}</div></section>`;
   app.querySelectorAll('[data-m]').forEach(b => { b.onclick = () => disegnaAccesso(b.dataset.m); });
   const f = $('form', app);
+  if (modo === 'crea') attivaScelta(f);
   f.onsubmit = async e => {
     e.preventDefault();
     const email = f.email?.value.trim(), password = f.password?.value, b = $('.btn', f), esito = $('.esito', f);
@@ -420,12 +550,12 @@ function disegnaAccesso(modo = 'entra', messaggio = '') {
     try {
       if (modo === 'entra') await ok(sb.auth.signInWithPassword({ email, password }));
       if (modo === 'crea') {
-        const d = await ok(sb.auth.signUp({ email, password, options: { emailRedirectTo: QUI } }));
+        const d = await ok(sb.auth.signUp({ email, password, options: { emailRedirectTo: QUI, data: leggiScelta(f) } }));
         if (!d.session) return disegnaAccesso('entra', 'Ti abbiamo mandato un\'email: apri il link per confermare, poi accedi. Se hai già un account, accedi direttamente.');
       }
       if (modo === 'persa') { await ok(sb.auth.resetPasswordForEmail(email, { redirectTo: QUI })); return disegnaAccesso('entra', 'Se l\'account esiste, il link è in arrivo per email.'); }
       if (modo === 'nuova') { await ok(sb.auth.updateUser({ password })); recupero = false; history.replaceState(null, '', QUI); await entra(S.utente); avviso('Password salvata'); }
-    } catch (x) { esito.className = 'esito errore'; esito.textContent = spiega(x); esito.hidden = false; }
+    } catch (x) { esito.className = 'esito errore'; esito.textContent = x.semplice || spiega(x); esito.hidden = false; }
     b.disabled = false;
   };
 }
@@ -433,7 +563,7 @@ function disegnaAccesso(modo = 'entra', messaggio = '') {
 async function entra(utente) {
   S.utente = utente;
   app.innerHTML = '<p class="attesa">Apro la dispensa…</p>';
-  S.aperto = /^#([0-9a-f-]{36}|tutto)$/.test(location.hash) ? location.hash.slice(1) : null;
+  S.aperto = /^#([0-9a-f-]{36}|tutto|cucina)$/.test(location.hash) ? location.hash.slice(1) : null;
   try { await ricarica(); }
   catch (e) {
     app.innerHTML = `<section class="accesso"><h1>La dispensa non si apre</h1><p>${esc(spiega(e))}</p><form><button class="btn">Riprova</button>${DEMO ? '' : '<button type="button" class="btn chiaro" data-a="esci">Esci</button>'}</form></section>`;
@@ -449,14 +579,16 @@ else sb.auth.onAuthStateChange((evento, sessione) => {
     const u = sessione?.user || null;
     if (evento === 'PASSWORD_RECOVERY') { recupero = true; S.utente = u; return disegnaAccesso('nuova'); }
     if (recupero && u) return;
-    if (!u) { recupero = false; Object.assign(S, { utente: null, spazi: [], articoli: [], storico: [], aperto: null }); if (fin.open) fin.close(); if (!$('.accesso form [name=email]')) { history.replaceState(null, '', QUI); disegnaAccesso(); } return; }
+    if (!u) { recupero = false; Object.assign(S, { utente: null, cucina: null, cucine: [], membri: [], spazi: [], articoli: [], storico: [], aperto: null }); if (fin.open) fin.close(); if (!$('.accesso form [name=email]')) { history.replaceState(null, '', QUI); disegnaAccesso(); } return; }
     if (S.utente?.id !== u.id) entra(u);
   }, 0);
 });
 
-// Quando torni sull'app: dati freschi (altro telefono, giorno nuovo), ma non mentre stai scrivendo
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden || fin.open || recupero || (!DEMO && !S.utente) || Date.now() - ultimoCarico < 60000) return;
-  ricarica().catch(() => {});
-});
+// Dati freschi quando torni sull'app e ogni 30 secondi, così vedi cosa cambiano gli altri. Mai mentre stai scrivendo.
+function aggiorna(attesa) {
+  if (document.hidden || fin.open || recupero || inCorso.size || (!DEMO && !S.cucina) || /INPUT|SELECT/.test(document.activeElement?.tagName) || Date.now() - ultimoCarico < attesa) return;
+  ricarica(true).catch(() => {});
+}
+document.addEventListener('visibilitychange', () => aggiorna(5000));
+if (!DEMO) setInterval(() => aggiorna(25000), 30000);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

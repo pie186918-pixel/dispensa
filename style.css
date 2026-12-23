@@ -203,3 +203,18 @@ fieldset{border:0;padding:0;margin:0}
 .mini:is(.frigo,.colonna,.ripiano,.cesto,.scatola) .corpo{padding:0}
 @media(prefers-reduced-motion:reduce){.roba,.frutta,.falda{transition:none!important}}
 :is(.freezer,.cassetti) .anta{transform-origin:center}
+
+/* Cucine condivise */
+.testa .azioni{gap:10px;flex-wrap:wrap}
+.cucinetta h1{margin-bottom:6px}
+.foglio{background:var(--piano);border-radius:10px;padding:20px;margin-top:16px}
+.foglio p{margin:10px 0 16px;max-width:60ch}
+.foglio .azioni{gap:10px;flex-wrap:wrap}
+.foglio .codice{font-size:clamp(38px,11vw,56px);font-weight:800;letter-spacing:.14em;line-height:1;margin:16px 0;user-select:all}
+.gente{list-style:none;margin:8px 0 16px;padding:0}
+.gente li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:2px solid var(--linea);min-height:56px}
+.gente li:last-child{border-bottom:0}
+.gente b{display:block;font-weight:600;overflow-wrap:anywhere}
+.gente small{display:block;font-size:15px;color:var(--mute)}
+.maiuscolo{text-transform:uppercase;letter-spacing:.12em}
+.tipi.doppi{grid-template-columns:1fr 1fr}
