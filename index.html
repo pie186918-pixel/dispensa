@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Dispensa</title>
+<meta name="description" content="Cosa c'è in mensole, frigo e freezer, e quando scade.">
+<meta name="theme-color" content="#dfe9ec" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15242a" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="app"><p class="attesa">Apro la dispensa…</p></main>
+<dialog id="finestra" aria-labelledby="fin-titolo"></dialog>
+<div id="avviso" role="status" aria-live="polite" hidden></div>
+<script src="vendor/supabase.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
