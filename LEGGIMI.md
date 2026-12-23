@@ -45,4 +45,4 @@ In Supabase, **Authentication → URL Configuration**:
 - **Suggerimenti**: ogni nome salvato resta in `dispensa_storico`, anche quando l'articolo finisce. La × accanto a un suggerimento lo toglie.
 - **Utenti separati**: lo impone il database (Row Level Security), non solo l'app.
 - **Pausa**: i progetti gratuiti di Supabase vanno in pausa dopo circa una settimana senza uso. Si riattivano dal pannello.
-- Se modifichi l'app, cambia `dispensa-v2` in `sw.js`.
+- Se modifichi l'app, cambia `dispensa-v3` in `sw.js`.
