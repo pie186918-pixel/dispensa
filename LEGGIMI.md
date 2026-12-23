@@ -6,7 +6,7 @@ Tutto il cibo di casa con le scadenze. È un sito statico come Fonendo: GitHub P
 |---|---|
 | `index.html`, `style.css`, `app.js` | L'app |
 | `config.js` | I dati del tuo progetto Supabase |
-| `supabase/schema.sql`, poi `supabase/cucine-condivise.sql` | Tabelle e regole di sicurezza, da eseguire una volta in quest'ordine |
+| `supabase/schema.sql`, poi `supabase/cucine-condivise.sql`, poi `supabase/spesa-e-livelli.sql` | Tabelle e regole di sicurezza, da eseguire una volta in quest'ordine |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Per installarla sul telefono |
 | `vendor/` | Libreria Supabase e carattere |
 
@@ -19,7 +19,7 @@ Hai due possibilità:
 
 Poi:
 
-1. **SQL Editor → New query**, incolla tutto `supabase/schema.sql`, premi **Run**. Poi fai lo stesso con `supabase/cucine-condivise.sql`.
+1. **SQL Editor → New query**, incolla tutto `supabase/schema.sql`, premi **Run**. Poi fai lo stesso con `supabase/cucine-condivise.sql` e `supabase/spesa-e-livelli.sql`.
 2. In **Project Settings → API** copia **Project URL** e chiave **anon public** (o **publishable**) dentro `config.js`. Mai la chiave `service_role`/`secret`.
 
 ## 2. GitHub Pages
@@ -43,7 +43,10 @@ In Supabase, **Authentication → URL Configuration**:
 - **Cambiare i 10 giorni**: `GIORNI_ROSSO` in `app.js` e `oggi - 10` nella funzione `dispensa_apri` di `supabase/cucine-condivise.sql` (rilancia solo quella funzione, con `create or replace function`).
 - **Tipi di stanza**: credenza, mensole, cassetti, dispensa, frigo, freezer, cesto, cantinetta, scatola.
 - **Suggerimenti**: ogni nome salvato resta in `dispensa_storico`, anche quando l'articolo finisce. La × accanto a un suggerimento lo toglie.
+- **Livello**: pieno, a metà, quasi finito. Si vede per le cose a peso o volume e quando ne resta un pezzo solo.
+- **Durata abituale**: premendo Finito l'app impara quanti giorni è durata una cosa (non se era scaduta o se l'hai messa lo stesso giorno). Dalla seconda volta avvisa quando è passato circa l'80% del tempo solito.
+- **Lista della spesa**: ci arriva da solo ciò che sta finendo, se non ce n'è un'altra confezione. «Metti a posto» riporta in dispensa quello che hai spuntato.
 - **Cucine condivise**: ogni cucina ha un codice d'invito di sei lettere. Chi lo inserisce dal suo account vede e modifica tutto. Il codice lo cambia, e le persone le toglie, chi gestisce la cucina (chi c'è da più tempo). Dopo 10 codici sbagliati in un'ora bisogna aspettare.
 - **Cucine separate**: lo impone il database (Row Level Security), non solo l'app.
 - **Pausa**: i progetti gratuiti di Supabase vanno in pausa dopo circa una settimana senza uso. Si riattivano dal pannello.
-- Se modifichi l'app, cambia `dispensa-v4` in `sw.js`.
+- Se modifichi l'app, cambia `dispensa-v5` in `sw.js`.

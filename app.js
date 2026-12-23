@@ -9,7 +9,7 @@ const GIORNI_ROSSO = 10; // se lo cambi, cambia anche il "- 10" in supabase/cuci
 const TIPI = { mensola: 'Credenza', ripiano: 'Mensole', cassetti: 'Cassetti', colonna: 'Dispensa', frigo: 'Frigo', freezer: 'Freezer', cesto: 'Cesto', cantinetta: 'Cantinetta', scatola: 'Scatola' };
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app'), fin = $('#finestra'), avvisoEl = $('#avviso');
-const S = { utente: null, cucina: null, cucine: [], membri: [], spazi: [], articoli: [], storico: [], aperto: null };
+const S = { utente: null, cucina: null, cucine: [], membri: [], spazi: [], articoli: [], storico: [], spesa: [], aperto: null };
 
 /* ---------- 1) Date e testi ---------- */
 const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -51,14 +51,18 @@ const online = {
   apri: () => ok(sb.rpc('dispensa_apri', { p_cucina: S.cucina.id })),
   async carica() {
     const id = S.cucina.id;
-    const [spazi, articoli, storico] = await Promise.all([tutte('spazi', 'id', id), tutte('articoli', 'id', id), tutte('storico', 'chiave', id)]);
-    return { spazi, articoli, storico };
+    const [spazi, articoli, storico, spesa] = await Promise.all([tutte('spazi', 'id', id), tutte('articoli', 'id', id), tutte('storico', 'chiave', id), tutte('spesa', 'id', id)]);
+    return { spazi, articoli, storico, spesa };
   },
   // Se c'era già si aggiorna e basta: così non ricompare una cosa che un altro ha appena tolto
   salva(tab, r) {
     const q = sb.from('dispensa_' + tab), riga = { ...r, cucina_id: S.cucina.id };
     return ok((S[tab].some(x => x.id === r.id) ? q.update(riga).eq('id', r.id) : q.insert(riga)).select().single());
   },
+  // Cambia solo i campi indicati: due persone possono toccare la stessa cosa senza pestarsi i piedi
+  cambia: (tab, id, campi) => ok(sb.from('dispensa_' + tab).update(campi).eq('id', id).select().single()),
+  finito: a => ok(sb.rpc('dispensa_finito', { p_articolo: a.id })),
+  durate: (chiave, durate) => ok(sb.from('dispensa_storico').update({ durate }).eq('chiave', chiave).eq('cucina_id', S.cucina.id)),
   elimina: (tab, id) => ok(sb.from('dispensa_' + tab).delete().eq('id', id)),
   dimentica: chiave => ok(sb.from('dispensa_storico').delete().eq('chiave', chiave).eq('cucina_id', S.cucina.id))
 };
@@ -72,6 +76,7 @@ const demo = {
       this.d ||= { spazi: ['mensola', 'frigo', 'freezer'].map((tipo, posizione) => ({ id: crypto.randomUUID(), nome: TIPI[tipo], tipo, posizione })), articoli: [], storico: [] };
       if (!this.d.articoli.length && !this.d.storico.length) this.esempi();
     }
+    this.d.spesa ||= [];
     const prima = this.d.articoli.length;
     this.d.articoli = this.d.articoli.filter(a => !daEliminare(a));
     this.scrivi();
@@ -79,9 +84,9 @@ const demo = {
   },
   esempi() {
     const tra = n => { const d = new Date(); d.setDate(d.getDate() + n); return iso(d); };
-    for (const [i, nome, scade, quantita, unita] of [[1, 'Pizza margherita', -3, 1, 'pz'], [1, 'Latte intero', 2, 1, 'l'], [1, 'Uova', 9, 6, 'pz'], [0, 'Pinoli', 90, 100, 'g'], [0, 'Pasta', 300, 2, 'pz'], [0, 'Sale', null, 1, 'kg'], [2, 'Pinza piccola', 40, 2, 'pz']]) {
-      this.d.articoli.push({ id: crypto.randomUUID(), spazio_id: this.d.spazi[i].id, nome, quantita, unita, messo_il: tra(-5), scadenza: scade === null ? null : tra(scade) });
-      this.d.storico.push({ chiave: nome.toLowerCase(), nome, volte: 1 });
+    for (const [i, nome, scade, quantita, unita, { durate = [], livello = 'pieno' } = {}] of [[1, 'Pizza margherita', -3, 1, 'pz'], [1, 'Latte intero', 2, 1, 'l', { durate: [6, 7, 6] }], [1, 'Uova', 9, 6, 'pz'], [0, 'Pinoli', 90, 100, 'g'], [0, 'Pasta', 300, 2, 'pz'], [0, 'Sale', null, 1, 'kg'], [0, 'Olio d\'oliva', 200, 1, 'l', { livello: 'quasi' }], [2, 'Pinza piccola', 40, 2, 'pz']]) {
+      this.d.articoli.push({ id: crypto.randomUUID(), spazio_id: this.d.spazi[i].id, nome, quantita, unita, livello, messo_il: tra(-5), scadenza: scade === null ? null : tra(scade) });
+      this.d.storico.push({ chiave: nome.toLowerCase(), nome, volte: 1, durate });
     }
   },
   async carica() { return structuredClone(this.d); },
@@ -95,6 +100,19 @@ const demo = {
     this.scrivi();
     return { ...r };
   },
+  async cambia(tab, id, campi) {
+    const x = this.d[tab].find(y => y.id === id);
+    Object.assign(x, campi);
+    this.scrivi();
+    return { ...x };
+  },
+  async finito(a) {
+    await this.elimina('articoli', a.id);
+    const s = this.d.storico.find(x => x.chiave === chiaveDi(a.nome));
+    if (s && durataUtile(a)) s.durate = [...(s.durate || []), giorniDa(a.messo_il)].slice(-8);
+    this.scrivi();
+  },
+  async durate(chiave, durate) { const s = this.d.storico.find(x => x.chiave === chiave); if (s) s.durate = durate; this.scrivi(); },
   async elimina(tab, id) {
     this.d[tab] = this.d[tab].filter(x => x.id !== id);
     if (tab === 'spazi') this.d.articoli = this.d.articoli.filter(a => a.spazio_id !== id);
@@ -148,7 +166,7 @@ async function ricarica(piano = false) {
     if (prima && prima !== S.cucina.id) S.aperto = null;
   }
   const via = await dati.apri(), nuovi = await dati.carica();
-  const uguale = piano && JSON.stringify(nuovi) === JSON.stringify({ spazi: S.spazi, articoli: S.articoli, storico: S.storico });
+  const uguale = piano && JSON.stringify(nuovi) === JSON.stringify({ spazi: S.spazi, articoli: S.articoli, storico: S.storico, spesa: S.spesa });
   Object.assign(S, nuovi);
   ultimoCarico = Date.now();
   if (!uguale) disegna();
@@ -160,6 +178,45 @@ async function cambiaCucina(id) {
   try { history.replaceState(null, '', location.pathname + location.search); } catch { /* anteprima */ }
   await ricarica();
   scrollTo(0, 0);
+}
+
+/* Quanto manca: il livello lo segna chi usa la cosa, la durata abituale la impara l'app da "Finito" */
+const LIVELLI = { pieno: 'Pieno', meta: 'A metà', quasi: 'Quasi finito' };
+const chiaveDi = nome => nome.trim().toLowerCase();
+const giorniDa = s => giorno(oggi()) - giorno(s);
+const durataUtile = a => giorniDa(a.messo_il) > 0 && !eScaduto(a);
+const conLivello = a => a.unita !== 'pz' || Number(a.quantita) <= 1;
+function durataSolita(nome) { // la mediana, da almeno 2 confezioni finite
+  const d = [...(S.storico.find(s => s.chiave === chiaveDi(nome))?.durate || [])].sort((a, b) => a - b), n = d.length;
+  return n < 2 ? null : Math.round((d[(n - 1) >> 1] + d[n >> 1]) / 2);
+}
+function forseFinito(a) {
+  if (a.livello === 'quasi' || eScaduto(a)) return null;
+  const solito = durataSolita(a.nome);
+  if (!solito) return null;
+  const parte = a.livello === 'meta' ? 0.5 : 1; // riparte dal giorno in cui qualcuno ha segnato il livello
+  return giorniDa(a.livello_il || a.messo_il) >= solito * parte * 0.8 ? solito : null;
+}
+const staFinendo = a => (conLivello(a) && a.livello === 'quasi') || !!forseFinito(a);
+// Va nella lista se sta finendo e non ce n'è un'altra confezione buona
+const daRicomprare = a => staFinendo(a) && !eScaduto(a) && !a.no_spesa
+  && !S.articoli.some(b => b.id !== a.id && chiaveDi(b.nome) === chiaveDi(a.nome) && !staFinendo(b) && !eScaduto(b));
+function listaSpesa() {
+  const scritte = S.spesa.map(s => ({ ...s, tipo: 'scritta' })), viste = new Set(S.spesa.map(s => chiaveDi(s.nome)));
+  for (const a of S.articoli) {
+    if (viste.has(chiaveDi(a.nome)) || !daRicomprare(a)) continue;
+    viste.add(chiaveDi(a.nome));
+    scritte.push({ id: a.id, nome: a.nome, quantita: a.quantita, unita: a.unita, spazio_id: a.spazio_id, preso: false, tipo: a.livello === 'quasi' ? 'segnata' : 'stimata' });
+  }
+  return scritte.sort((a, b) => a.preso - b.preso || a.nome.localeCompare(b.nome, 'it'));
+}
+async function scriviSpesa(nome, preso = false, da = null) {
+  const c = chiaveDi(nome), gia = S.spesa.find(s => chiaveDi(s.nome) === c);
+  if (gia) return gia;
+  const m = da || S.articoli.find(a => chiaveDi(a.nome) === c) || {};
+  const riga = { id: crypto.randomUUID(), nome: nome.trim(), quantita: Number(m.quantita) || 1, unita: m.unita || 'pz', spazio_id: S.spazi.some(s => s.id === m.spazio_id) ? m.spazio_id : null, preso };
+  try { const nuova = await dati.salva('spesa', riga); S.spesa.push(nuova); return nuova; }
+  catch (e) { if (e?.code !== '23505') throw e; await ricarica(true); return null; } // l'ha appena scritta un altro
 }
 
 /* I suggerimenti: prima i nomi che iniziano così, poi quelli con una parola che inizia così */
@@ -178,12 +235,12 @@ function suggerisci(testo) {
 
 /* ---------- 3) Schermate ---------- */
 let timerAvviso;
-function avviso(testo, etichetta, azione) {
+function avviso(testo, ...azioni) { // azioni: etichetta, funzione, etichetta, funzione…
   clearTimeout(timerAvviso);
-  avvisoEl.innerHTML = `<span>${esc(testo)}</span>` + (azione ? `<button type="button">${esc(etichetta)}</button>` : '');
+  avvisoEl.innerHTML = `<span>${esc(testo)}</span>` + azioni.filter((_, i) => i % 2 === 0).map(x => `<button type="button">${esc(x)}</button>`).join('');
   avvisoEl.hidden = false;
-  if (azione) $('button', avvisoEl).onclick = () => { avvisoEl.hidden = true; azione(); };
-  timerAvviso = setTimeout(() => { avvisoEl.hidden = true; }, 6000);
+  avvisoEl.querySelectorAll('button').forEach((b, i) => { b.onclick = () => { avvisoEl.hidden = true; azioni[i * 2 + 1](); }; });
+  timerAvviso = setTimeout(() => { avvisoEl.hidden = true; }, azioni.length ? 9000 : 6000);
 }
 function spiega(e) {
   const m = String(e?.message || e);
@@ -207,7 +264,7 @@ function disegna() {
   // Gli articoli troppo vecchi non si vedono mai, anche se il database li toglie alla prossima apertura
   S.articoli = S.articoli.filter(a => !daEliminare(a));
   const s = S.spazi.find(x => x.id === S.aperto);
-  if (S.aperto === 'tutto') disegnaTutto(); else if (S.aperto === 'cucina' && !DEMO) disegnaCucina(); else if (s) disegnaSpazio(s); else { S.aperto = null; disegnaHome(); }
+  if (S.aperto === 'tutto') disegnaTutto(); else if (S.aperto === 'spesa') disegnaSpesa(); else if (S.aperto === 'cucina' && !DEMO) disegnaCucina(); else if (s) disegnaSpazio(s); else { S.aperto = null; disegnaHome(); }
 }
 
 /* I disegni dei mobili: le forme sono in style.css */
@@ -227,7 +284,7 @@ function disegnaHome() {
   app.innerHTML = `
     <div class="testa"><h1>${DEMO ? 'Dispensa' : esc(S.cucina.nome)}</h1><span class="azioni">${DEMO ? '' : '<button class="btn chiaro" data-a="cucina">Condividi</button>'}<button class="btn" data-a="nuovo-spazio">Crea altra stanza</button></span></div>
     ${DEMO ? '<p class="demo">Modalità demo con qualche esempio: i dati restano solo in questo browser. Per avere gli account collega Supabase.</p>' : ''}
-    ${linguetta()}
+    <div class="strisce">${linguetta()}${strisciaSpesa()}</div>
     <ul class="cucina">${spazi.map(s => {
       const dentro = S.articoli.filter(a => a.spazio_id === s.id), male = dentro.filter(eScaduto).length;
       return `<li class="${s.tipo}"><button class="vano ${s.tipo}" data-a="apri" data-id="${s.id}">
@@ -244,13 +301,18 @@ function linguetta() {
   const prossimo = S.articoli.filter(a => a.scadenza && !eScaduto(a)).sort(perScadenza)[0];
   return `<button class="libreria" data-a="tutto"><b>Tutto quello che hai</b><span>${cose(S.articoli.length)}${prossimo ? `. Prossima scadenza: ${esc(prossimo.nome)}, ${bella(prossimo.scadenza)}` : ''}</span></button>`;
 }
+function strisciaSpesa() {
+  const l = listaSpesa().filter(x => !x.preso);
+  return `<button class="libreria spesa" data-a="spesa"><b>Lista della spesa</b><span>${l.length ? esc(l.slice(0, 3).map(x => x.nome).join(', ')) + (l.length > 3 ? ` e ${l.length === 4 ? 'un\'altra cosa' : `altre ${l.length - 3}`}` : '') : 'Non manca niente'}</span></button>`;
+}
 const perScadenza = (a, b) => (a.scadenza || '9999').localeCompare(b.scadenza || '9999') || a.nome.localeCompare(b.nome, 'it');
 
 function riga(a, dove) {
-  const st = statoScadenza(a), pz = a.unita === 'pz';
+  const st = statoScadenza(a), pz = a.unita === 'pz', solito = forseFinito(a), liv = a.livello || 'pieno';
   return `<li class="${eScaduto(a) ? 'scaduto' : ''}" data-id="${a.id}">
-    <button class="voce" data-a="modifica" aria-label="Modifica ${esc(a.nome)}. ${st.testo}"><b>${esc(a.nome)}</b><span class="${st.classe || ''}">${st.testo}</span><span>${dove ? esc(dove) + ', messo' : 'Messo'} il ${bella(a.messo_il)}</span></button>
+    <button class="voce" data-a="modifica" aria-label="Modifica ${esc(a.nome)}. ${st.testo}"><b>${esc(a.nome)}</b><span class="${st.classe || ''}">${st.testo}</span>${solito ? `<span class="presto">Forse sta finendo: di solito dura ${gg(solito)}</span>` : ''}<span>${dove ? esc(dove) + ', messo' : 'Messo'} il ${bella(a.messo_il)}</span></button>
     <span class="quanto">${pz ? `<button data-a="meno" aria-label="Togli uno: ${esc(a.nome)}" ${a.quantita <= 1 ? 'disabled' : ''}>−</button><output>${numero(a.quantita)}</output><button data-a="piu" aria-label="Aggiungi uno: ${esc(a.nome)}">+</button>` : `<span class="misura">${numero(a.quantita)} ${a.unita}</span>`}</span>
+    ${conLivello(a) ? `<button class="livello ${liv}" data-a="livello" aria-label="${esc(a.nome)}: ${LIVELLI[liv]}. Tocca per cambiare"><i></i>${LIVELLI[liv]}</button>` : ''}
     <button class="finito" data-a="finito" aria-label="Finito: ${esc(a.nome)}">Finito</button></li>`;
 }
 
@@ -287,6 +349,58 @@ function gruppi() {
   ].map(([t, f]) => [t, lista.filter(f)]).filter(g => g[1].length)
     .map(([t, l]) => `<h2>${t} <span>${l.length}</span></h2><ul class="ripiani">${l.map(a => riga(a, nomi[a.spazio_id])).join('')}</ul>`).join('')
     || `<div class="niente"><b>${S.articoli.length ? 'Nessun articolo trovato' : 'Non hai ancora niente'}</b><p>${S.articoli.length ? 'Prova con un altro nome.' : 'Apri una stanza e premi Aggiungi.'}</p></div>`;
+}
+
+/* La lista della spesa: quello che sta finendo ci arriva da solo, il resto lo scrivi tu */
+let inSpesa = '';
+function disegnaSpesa() {
+  document.title = 'Lista della spesa | Dispensa';
+  const lista = listaSpesa(), presi = lista.filter(x => x.preso).length;
+  const perche = { scritta: '', segnata: 'Quasi finito', stimata: 'Forse sta finendo' };
+  app.innerHTML = `<div class="interno tutto">
+    <div class="sopra"><button class="link" data-a="home">Torna alla cucina</button></div>
+    <h1>Lista della spesa</h1>
+    <form class="scrivi"><div class="cerca"><label for="s-nome">Cosa manca?</label>
+      <input id="s-nome" maxlength="80" autocomplete="off" autocapitalize="sentences" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="s-sugg" value="${esc(inSpesa)}">
+      <ul class="sugg" id="s-sugg" role="listbox" aria-label="Già comprati" hidden></ul></div><button class="btn" type="submit">Scrivi</button></form>
+    ${lista.length ? `<ul class="ripiani lista">${lista.map(x => `<li data-id="${x.id}" class="${x.preso ? 'preso' : ''}">
+      <button class="spunta" data-a="spunta" role="checkbox" aria-checked="${x.preso}"><i></i><span><b>${esc(x.nome)}</b>${perche[x.tipo] ? `<small>${perche[x.tipo]}</small>` : ''}</span></button>
+      ${x.tipo === 'stimata' ? '<button class="finito" data-a="ancora">Ce n\'è ancora</button>' : `<button class="finito" data-a="via-spesa" aria-label="Togli ${esc(x.nome)} dalla lista">Togli</button>`}</li>`).join('')}</ul>
+      ${presi ? `<button class="btn aposto" data-a="a-posto">Metti a posto (${presi})</button>` : '<p class="nota">Spunta quello che compri. Poi lo rimetti in dispensa tutto insieme.</p>'}`
+      : '<div class="niente"><b>Non manca niente</b><p>Quello che segni "Quasi finito" arriva qui da solo.</p></div>'}
+  </div>`;
+  const f = $('.scrivi', app), campo = $('#s-nome');
+  suggerimenti(campo, $('#s-sugg'), () => f.requestSubmit());
+  const cerca = campo.oninput;
+  campo.oninput = e => { inSpesa = campo.value; cerca(e); };
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const nome = campo.value.trim().replace(/\s+/g, ' ');
+    if (!nome) return;
+    if (await prova(() => scriviSpesa(nome))) { inSpesa = ''; disegna(); $('#s-nome')?.focus(); }
+  };
+}
+
+function finestraAPosto() {
+  const presi = S.spesa.filter(s => s.preso);
+  if (!S.spazi.length) return avviso('Prima crea una stanza dove metterli.');
+  finestra('Metti a posto', presi.map((s, i) => `<fieldset class="cosa"><legend>${esc(s.nome)}</legend>
+    <div><label for="p-s${i}">Scadenza</label><input id="p-s${i}" name="scadenza${i}" type="date" min="${oggi()}"></div>
+    <div class="due"><div><label for="p-q${i}">Quantità${s.unita === 'pz' ? '' : ` (${s.unita})`}</label><input id="p-q${i}" name="quantita${i}" inputmode="decimal" required value="${String(s.quantita).replace('.', ',')}"></div>
+    <div><label for="p-d${i}">Dove</label><select id="p-d${i}" name="dove${i}">${S.spazi.map(x => `<option value="${x.id}" ${x.id === s.spazio_id ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select></div></div></fieldset>`).join('') + '<p class="nota">Lascia vuota la scadenza se non ce l\'ha.</p>' + tasti('Metti a posto'), async d => {
+    const nuovi = presi.map((s, i) => {
+      const quantita = Number(d.get('quantita' + i).trim().replace(',', '.'));
+      if (!(quantita > 0 && quantita < 1e6)) throw errore(`Controlla la quantità di ${s.nome}.`);
+      return [s, { id: crypto.randomUUID(), nome: s.nome, quantita, unita: s.unita, livello: 'pieno', messo_il: oggi(), scadenza: d.get('scadenza' + i) || null, spazio_id: d.get('dove' + i) }];
+    });
+    for (const [s, a] of nuovi) { // uno alla volta: se la rete cade, quelli già sistemati non si ripetono
+      if (!S.spesa.some(x => x.id === s.id)) continue;
+      await salvaArticolo(a);
+      await dati.elimina('spesa', s.id);
+      S.spesa = S.spesa.filter(x => x.id !== s.id);
+    }
+    avviso(nuovi.length === 1 ? `${nuovi[0][0].nome}: di nuovo in dispensa` : `${nuovi.length} cose di nuovo in dispensa`);
+  });
 }
 
 /* La cucina: codice d'invito, chi c'è dentro, le altre cucine */
@@ -326,7 +440,7 @@ function leggiScelta(f) {
 // Hai un account ma nessuna cucina
 function disegnaInizio(problema = '') {
   document.title = 'Dispensa';
-  Object.assign(S, { spazi: [], articoli: [], storico: [], aperto: null });
+  Object.assign(S, { spazi: [], articoli: [], storico: [], spesa: [], aperto: null });
   app.innerHTML = `<section class="accesso"><h1>Scegli la cucina</h1><p>Creane una nuova, oppure entra in quella di qualcun altro con il suo codice.</p>
     <form>${sceltaCucina()}<p class="errore" role="alert" ${problema ? '' : 'hidden'}>${esc(problema)}</p><button class="btn" type="submit">Continua</button></form>
     <p class="piede"><span>${esc(S.utente.email)}</span><button class="link" data-a="esci">Esci</button></p></section>`;
@@ -375,7 +489,7 @@ app.addEventListener('click', e => {
     if (inCorso.has(id)) return;
     inCorso.add(id);
     const q = Number(art.quantita) + d;
-    if (q > 0) await prova(async () => { metti('articoli', await dati.salva('articoli', { ...art, quantita: q })); });
+    if (q > 0) await prova(async () => { metti('articoli', await dati.cambia('articoli', id, { quantita: q })); });
     inCorso.delete(id);
     disegna();
     $(`[data-id="${id}"] [data-a="${b.dataset.a}"]`)?.focus();
@@ -388,6 +502,7 @@ app.addEventListener('click', e => {
     },
     home: () => vai(null),
     tutto: () => vai('tutto'),
+    spesa: () => vai('spesa'),
     cucina: () => vai('cucina'),
     copia: async () => { try { await navigator.clipboard.writeText(S.cucina.codice); avviso('Codice copiato'); } catch { avviso('Non riesco a copiarlo: scrivilo a mano.'); } },
     'cambia-codice': () => finestraCucina.cambia(),
@@ -404,12 +519,47 @@ app.addEventListener('click', e => {
     modifica: () => finestraArticolo(art, S.spazi.find(s => s.id === art.spazio_id)),
     meno: () => cambia(-1),
     piu: () => cambia(1),
-    finito: () => prova(async () => {
-      await dati.elimina('articoli', id);
-      S.articoli = S.articoli.filter(a => a.id !== id);
+    livello: () => prova(async () => {
+      const giro = ['pieno', 'meta', 'quasi'], livello = giro[(giro.indexOf(art.livello || 'pieno') + 1) % 3];
+      metti('articoli', await dati.cambia('articoli', id, { livello, livello_il: oggi(), no_spesa: false }));
       disegna();
-      avviso(`${art.nome}: tolto`, 'Annulla', () => prova(async () => { await salvaArticolo(art); disegna(); }));
+      $(`[data-id="${id}"] [data-a="livello"]`)?.focus();
     }),
+    finito: () => prova(async () => {
+      if (inCorso.has(id)) return;
+      inCorso.add(id);
+      try {
+        const lista = daRicomprare(art), chiave = chiaveDi(art.nome), s = S.storico.find(x => x.chiave === chiave), prima = s?.durate || [];
+        await dati.finito(art);
+        S.articoli = S.articoli.filter(a => a.id !== id);
+        if (s && durataUtile(art)) s.durate = [...prima, giorniDa(art.messo_il)].slice(-8);
+        let scritta = null;
+        const ricompra = async () => { const c = S.spesa.some(x => chiaveDi(x.nome) === chiave); const n = await scriviSpesa(art.nome, false, art); if (!c) scritta = n; };
+        if (lista) await ricompra();
+        disegna();
+        const annulla = () => prova(async () => {
+          await salvaArticolo(art);
+          if (s) { await dati.durate(chiave, prima); s.durate = prima; }
+          if (scritta) { await dati.elimina('spesa', scritta.id); S.spesa = S.spesa.filter(x => x.id !== scritta.id); }
+          disegna();
+        });
+        if (lista) avviso(`${art.nome}: finito, resta nella spesa`, 'Annulla', annulla);
+        else avviso(`${art.nome}: finito`, 'Da ricomprare', () => prova(async () => { await ricompra(); disegna(); avviso(`${art.nome}: nella lista della spesa`); }), 'Annulla', annulla);
+      } finally { inCorso.delete(id); }
+    }),
+    spunta: () => prova(async () => {
+      const s = S.spesa.find(x => x.id === id);
+      if (s) metti('spesa', await dati.cambia('spesa', id, { preso: !s.preso })); else await scriviSpesa(art.nome, true, art);
+      disegna();
+    }),
+    'via-spesa': () => prova(async () => {
+      const s = S.spesa.find(x => x.id === id), nome = s ? s.nome : art.nome;
+      if (s) { await dati.elimina('spesa', id); S.spesa = S.spesa.filter(x => x.id !== id); }
+      for (const a of S.articoli.filter(x => chiaveDi(x.nome) === chiaveDi(nome) && daRicomprare(x))) metti('articoli', await dati.cambia('articoli', a.id, { no_spesa: true }));
+      disegna();
+    }),
+    ancora: () => prova(async () => { metti('articoli', await dati.cambia('articoli', id, { livello_il: oggi() })); disegna(); }),
+    'a-posto': () => finestraAPosto(),
     esci: () => prova(async () => { const { error } = await sb.auth.signOut({ scope: 'local' }); if (error) throw error; })
   })[b.dataset.a]?.();
 });
@@ -563,7 +713,7 @@ function disegnaAccesso(modo = 'entra', messaggio = '') {
 async function entra(utente) {
   S.utente = utente;
   app.innerHTML = '<p class="attesa">Apro la dispensa…</p>';
-  S.aperto = /^#([0-9a-f-]{36}|tutto|cucina)$/.test(location.hash) ? location.hash.slice(1) : null;
+  S.aperto = /^#([0-9a-f-]{36}|tutto|cucina|spesa)$/.test(location.hash) ? location.hash.slice(1) : null;
   try { await ricarica(); }
   catch (e) {
     app.innerHTML = `<section class="accesso"><h1>La dispensa non si apre</h1><p>${esc(spiega(e))}</p><form><button class="btn">Riprova</button>${DEMO ? '' : '<button type="button" class="btn chiaro" data-a="esci">Esci</button>'}</form></section>`;
@@ -579,7 +729,7 @@ else sb.auth.onAuthStateChange((evento, sessione) => {
     const u = sessione?.user || null;
     if (evento === 'PASSWORD_RECOVERY') { recupero = true; S.utente = u; return disegnaAccesso('nuova'); }
     if (recupero && u) return;
-    if (!u) { recupero = false; Object.assign(S, { utente: null, cucina: null, cucine: [], membri: [], spazi: [], articoli: [], storico: [], aperto: null }); if (fin.open) fin.close(); if (!$('.accesso form [name=email]')) { history.replaceState(null, '', QUI); disegnaAccesso(); } return; }
+    if (!u) { recupero = false; Object.assign(S, { utente: null, cucina: null, cucine: [], membri: [], spazi: [], articoli: [], storico: [], spesa: [], aperto: null }); if (fin.open) fin.close(); if (!$('.accesso form [name=email]')) { history.replaceState(null, '', QUI); disegnaAccesso(); } return; }
     if (S.utente?.id !== u.id) entra(u);
   }, 0);
 });

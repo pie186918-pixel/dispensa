@@ -1,5 +1,5 @@
 // Rende l'app installabile e la fa aprire anche con poca rete.
-const CACHE = 'dispensa-v4';
+const CACHE = 'dispensa-v5';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'vendor/supabase.js', 'vendor/gabarito.woff2', 'manifest.webmanifest', 'icons/icon-192.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).catch(() => {}));

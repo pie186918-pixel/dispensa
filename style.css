@@ -140,7 +140,6 @@ fieldset{border:0;padding:0;margin:0}
 /* Libreria */
 .libreria{display:block;width:100%;margin-top:16px;text-align:left;border:0;border-left:0;border-radius:10px;background:var(--verde);color:var(--suverde);padding:14px 18px}
 .libreria b{display:block;font-size:21px;font-weight:700}
-.testa+.libreria{margin-top:18px}
 .quanto button:disabled{opacity:.35;cursor:default}
 .tutto{--bordo:var(--linea)}
 .trova{margin-top:16px}
@@ -218,3 +217,31 @@ fieldset{border:0;padding:0;margin:0}
 .gente small{display:block;font-size:15px;color:var(--mute)}
 .maiuscolo{text-transform:uppercase;letter-spacing:.12em}
 .tipi.doppi{grid-template-columns:1fr 1fr}
+
+/* Livello e lista della spesa */
+.strisce{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:16px}
+.strisce .libreria{margin:0}
+.strisce>:only-child{grid-column:1/-1}
+.libreria.spesa{background:var(--piano);color:var(--ink);box-shadow:inset 0 0 0 2px var(--linea)}
+@media(max-width:600px){.strisce{grid-template-columns:1fr}}
+.livello{display:flex;align-items:center;gap:8px;border:0;background:none;min-height:44px;padding:0 6px;font-weight:600;font-size:15px;white-space:nowrap}
+.livello i{position:relative;width:22px;height:32px;border:2px solid currentColor;border-radius:4px 4px 6px 6px;overflow:hidden}
+.livello i::before{content:"";position:absolute;left:0;right:0;bottom:0;height:100%;background:var(--smalto2);transition:height .25s}
+.livello.meta i::before{height:50%}.livello.quasi i::before{height:16%;background:#e0912a}
+.scaduto .livello i::before{background:#fff}
+.scrivi{display:flex;align-items:flex-end;gap:10px}
+.scrivi .cerca{flex:1}
+.lista{margin-top:20px}
+.spunta{flex:1;display:flex;align-items:center;gap:14px;border:0;background:none;text-align:left;padding:14px 4px 14px 16px;min-height:64px}
+.spunta i{flex:none;width:28px;height:28px;border:2px solid var(--mute);border-radius:7px;display:grid;place-items:center}
+.spunta b{display:block;font-size:20px;font-weight:600;line-height:1.25;overflow-wrap:anywhere}
+.spunta small{font-size:15px;color:var(--mute)}
+.preso .spunta i{background:var(--verde);border-color:var(--verde)}
+.preso .spunta i::after{content:"";width:8px;height:14px;border:solid var(--suverde);border-width:0 3px 3px 0;transform:translateY(-2px) rotate(45deg)}
+.preso .spunta b{color:var(--mute);text-decoration:line-through}
+.aposto{position:sticky;bottom:max(14px,env(safe-area-inset-bottom));width:100%;margin-top:18px;min-height:54px;font-size:18px}
+.cosa{display:grid;gap:12px;padding-bottom:16px;border-bottom:2px solid var(--linea)}
+.cosa legend{font-size:20px;font-weight:700;padding-bottom:4px}
+#avviso{flex-wrap:wrap;gap:4px 18px}
+@media(max-width:460px){.lista li{flex-wrap:nowrap;padding:0 12px 0 0}.finito{margin-left:auto}.ripiani .quanto{margin-right:6px}}
+@media(prefers-reduced-motion:reduce){.livello i::before{transition:none}}
